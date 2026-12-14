@@ -1,0 +1,168 @@
+
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>文明轮回 Evolution</title>
+<style>
+* {
+    box-sizing: border-box;
+}
+
+body {
+    margin: 0;
+    background: #101820;
+    color: #f4ead2;
+    font-family: Arial, "Microsoft YaHei", sans-serif;
+}
+
+.container {
+    width: 100%;
+    max-width: 1100px;
+    margin: auto;
+    padding: 12px;
+}
+
+header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    margin-bottom: 10px;
+}
+
+h1 {
+    color: #ffd77a;
+    font-size: 23px;
+}
+
+button {
+    background: #b87835;
+    color: white;
+    border: 1px solid #e6b66c;
+    border-radius: 7px;
+    padding: 10px 16px;
+    cursor: pointer;
+}
+
+#hud {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-bottom: 10px;
+}
+
+.stat {
+    background: #25363b;
+    border: 1px solid #52646a;
+    border-radius: 7px;
+    padding: 8px;
+    font-size: 13px;
+}
+
+.game-box {
+    position: relative;
+    border: 3px solid #786044;
+    border-radius: 10px;
+    overflow: hidden;
+}
+
+canvas {
+    display: block;
+    width: 100%;
+    height: auto;
+    image-rendering: pixelated;
+    touch-action: none;
+}
+
+#overlay {
+    position: absolute;
+    inset: 0;
+    display: none;
+    align-items: center;
+    justify-content: center;
+    background: #081014df;
+    padding: 15px;
+}
+
+.panel {
+    width: 100%;
+    max-width: 650px;
+    padding: 20px;
+    background: #1d2d31;
+    border: 2px solid #c99a56;
+    border-radius: 12px;
+    text-align: center;
+}
+
+.panel h2 {
+    color: #ffdc91;
+}
+
+.choices {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 10px;
+    margin-top: 15px;
+}
+
+.choices button {
+    min-height: 90px;
+    white-space: normal;
+}
+
+.help {
+    color: #c4d0c9;
+    font-size: 13px;
+    line-height: 1.8;
+    margin-top: 12px;
+}
+
+@media(max-width:600px) {
+    .choices {
+        grid-template-columns: 1fr;
+    }
+}
+</style>
+</head>
+
+<body>
+<div class="container">
+
+<header>
+    <h1>⚔ 文明轮回 Evolution</h1>
+    <button onclick="restartGame()">重新开始</button>
+</header>
+
+<div id="hud">
+    <div class="stat" id="era">远古石器时代 · 阶段 1/5</div>
+    <div class="stat" id="hp">生命：100/100</div>
+    <div class="stat" id="xp">经验：0/10</div>
+    <div class="stat" id="kills">击杀：0</div>
+    <div class="stat" id="weapon">武器：长剑</div>
+</div>
+
+<div class="game-box">
+
+<canvas id="game" width="960" height="540"></canvas>
+
+<div id="overlay">
+    <div class="panel" id="panel"></div>
+</div>
+
+</div>
+
+<div class="help">
+    ← → / A D：移动<br>
+    ↑ / W / 空格：跳跃<br>
+    ↓ / S：下蹲<br>
+    鼠标移动：瞄准<br>
+    鼠标左键：普通攻击<br>
+    鼠标右键：特殊技能
+</div>
+
+</div>
+
+<script src="game.js"></script>
+</body>
+</html>
