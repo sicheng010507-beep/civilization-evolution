@@ -1,1105 +1,1344 @@
 
+"use strict";
+
+/* =====================================================
+   CIVILIZATION EVOLUTION V1.0
+   2D Pixel Action Roguelite
+   ===================================================== */
+
 const canvas = document.getElementById("game");
+if (!canvas) throw new Error("Missing canvas #game");
+
 const ctx = canvas.getContext("2d");
 const W = canvas.width;
 const H = canvas.height;
 
-let keys = {};
-let mouse = {x: 600, y: 300, down: false};
+const $ = id => document.getElementById(id);
 
-const weapons = [
-    {name:"长剑", damage:20, range:85, speed:350, skill:"旋风斩"},
-    {name:"弓箭", damage:14, range:400, speed:450, skill:"三连箭"},
-    {name:"长枪配盾", damage:17, range:125, speed:420, skill:"盾击"}
-];
-
-let player, enemies, bullets, particles;
-let weapon = 0;
-let stage = 1;
-let kills = 0;
-let totalKills = 0;
-let xp = 0;
-let maxXp = 10;
-let paused = true;
-let selected = false;
-let attackTime = 0;
-let skillTime = 0;
-let spawnTime = 0;
-let lastTime = 0;
-let upgrades = {
-    damage:0,
-    defense:0,
-    health:0,
-    speed:0,
-    fire:0,
-    echo:0,
-    experience:0
+const ui = {
+    era: $("era"),
+    hp: $("hp"),
+    xp: $("xp"),
+    kills: $("kills"),
+    weapon: $("weapon"),
+    overlay: $("overlay"),
+    panel: $("panel")
 };
 
-function newPlayer() {
+const ERAS = [
+    {name:"远古石器时代",stages:3,weapons:["石剑","木弓","石矛"],color:"#9b855e"},
+    {name:"石器时代",stages:4,weapons:["磨制石剑","强化弓","长矛"],color:"#82945d"},
+    {name:"青铜器时代",stages:5,weapons:["青铜剑","复合弓","青铜长矛"],color:"#b88a49"},
+    {name:"铁器时代",stages:6,weapons:["铁剑","战弩","铁枪"],color:"#89929c"},
+    {name:"中世纪时代",stages:8,weapons:["骑士剑","重型弩","骑枪"],color:"#b1a17e"},
+    {name:"火药时代",stages:10,weapons:["火枪","燧发枪","火药长枪"],color:"#986b48"},
+    {name:"现代科技时代",stages:12,weapons:["现代步枪","复合弩枪","动力长枪"],color:"#668b9b"},
+    {name:"未来科技时代",stages:15,weapons:["等离子剑","电磁弩","量子长枪"],color:"#7b75c9"}
+];
+
+const WEAPON_TYPES = ["sword","bow","spear"];
+
+const keys = {};
+const mouse = {x:500,y:250,down:false};
+
+let player;
+let enemies=[];
+let projectiles=[];
+let particles=[];
+let medkits=[];
+let pickups=[];
+let effects=[];
+
+let eraIndex=0;
+let stage=1;
+let xp=0;
+let xpNeeded=10;
+let totalKills=0;
+let stageKills=0;
+let totalBossKills=0;
+let totalEraEvolutions=0;
+let totalLevelUps=0;
+let level=1;
+
+let weaponType=0;
+let weaponLevel=0;
+let weaponName="";
+let legendary=null;
+
+let paused=true;
+let gameOver=false;
+let lastTime=0;
+let elapsed=0;
+let spawnTimer=0;
+let bossSpawned=false;
+let bossDefeated=false;
+let screenShake=0;
+let healFlash=0;
+let skillCooldown=0;
+let attackCooldown=0;
+let attackAnimation=0;
+let attackAnimationType="slash";
+let bossWarning=0;
+
+let upgrades={
+    damage:0,
+    attackSpeed:0,
+    extraAttack:0,
+    health:0,
+    defense:0,
+    range:0,
+    fire:0,
+    clone:0,
+    experience:0,
+    crit:0
+};
+
+const BASE_WEAPONS=[
+    {damage:24,range:95,speed:0.42},
+    {damage:19,range:500,speed:0.55},
+    {damage:22,range:135,speed:0.48}
+];
+
+const clamp=(v,min,max)=>Math.max(min,Math.min(max,v));
+const rand=(a,b)=>a+Math.random()*(b-a);
+const pick=a=>a[Math.floor(Math.random()*a.length)];
+
+function era(){
+    return ERAS[eraIndex];
+}
+
+function currentWeapon(){
+    return BASE_WEAPONS[weaponType];
+}
+
+function currentWeaponDamage(){
+    const base=currentWeapon().damage;
+    const eraBonus=1+eraIndex*0.19;
+    const weaponBonus=1+weaponLevel*0.12;
+    const legendaryBonus=legendary?legendary.damageMultiplier:1;
+    return base*eraBonus*weaponBonus*
+        (1+upgrades.damage*0.12)*legendaryBonus;
+}
+
+function currentAttackSpeed(){
+    return Math.max(
+        0.09,
+        currentWeapon().speed/(1+upgrades.attackSpeed*0.15)
+    );
+}
+
+function currentAttackRange(){
+    return currentWeapon().range*
+        (1+upgrades.range*0.12)*
+        (legendary?legendary.rangeMultiplier:1);
+}
+
+function createPlayer(){
     return {
-        x:180,
+        x:W*0.35,
         y:430,
         vx:0,
         vy:0,
-        hp:100,
-        maxHp:100,
+        hp:120,
+        maxHp:120,
         face:1,
-        ground:true,
+        onGround:true,
+        crouch:false,
         invincible:0,
-        crouch:false
+        animation:0,
+        moving:false
     };
 }
 
-function restartGame() {
-    player = newPlayer();
-    enemies = [];
-    bullets = [];
-    particles = [];
-    weapon = 0;
-    stage = 1;
-    kills = 0;
-    totalKills = 0;
-    xp = 0;
-    maxXp = 10;
-    attackTime = 0;
-    skillTime = 0;
-    spawnTime = 0;
-    upgrades = {
+function showPanel(html){
+    ui.panel.innerHTML=html;
+    ui.overlay.style.display="flex";
+}
+
+function hidePanel(){
+    ui.overlay.style.display="none";
+}
+
+function updateHUD(){
+    if(!player)return;
+
+    ui.era.textContent=
+        `${era().name} · 阶段 ${stage}/${era().stages}`;
+
+    ui.hp.textContent=
+        `生命 ${Math.ceil(player.hp)}/${player.maxHp}`;
+
+    ui.xp.textContent=
+        `等级 ${level} · 经验 ${Math.floor(xp)}/${xpNeeded}`;
+
+    ui.kills.textContent=
+        `本阶段击杀 ${stageKills} · 总击杀 ${totalKills}`;
+
+    ui.weapon.textContent=
+        `${weaponName}${legendary?" ★传奇":""}`;
+}
+
+/* ==================== 初始化 ==================== */
+
+function startGame(type){
+    weaponType=type;
+    weaponLevel=0;
+    legendary=null;
+    eraIndex=0;
+    stage=1;
+    xp=0;
+    xpNeeded=10;
+    level=1;
+
+    totalKills=0;
+    stageKills=0;
+    totalBossKills=0;
+    totalEraEvolutions=0;
+
+    upgrades={
         damage:0,
-        defense:0,
+        attackSpeed:0,
+        extraAttack:0,
         health:0,
-        speed:0,
+        defense:0,
+        range:0,
         fire:0,
-        echo:0,
-        experience:0
+        clone:0,
+        experience:0,
+        crit:0
     };
 
-    paused = true;
-    selected = false;
-    showWeaponSelection();
-}
+    player=createPlayer();
 
-function showOverlay(html) {
-    document.getElementById("panel").innerHTML = html;
-    document.getElementById("overlay").style.display = "flex";
-}
-
-function hideOverlay() {
-    document.getElementById("overlay").style.display = "none";
-}
-
-function showWeaponSelection() {
-    showOverlay(`
-        <h2>选择你的初始武器</h2>
-        <p>选择一种武器，开始文明进化之旅。</p>
-        <div class="choices">
-            <button onclick="selectWeapon(0)">
-                ⚔ 长剑<br><br>均衡近战
-            </button>
-            <button onclick="selectWeapon(1)">
-                🏹 弓箭<br><br>远程攻击
-            </button>
-            <button onclick="selectWeapon(2)">
-                🛡 长枪配盾<br><br>高防御
-            </button>
-        </div>
-    `);
-}
-
-function selectWeapon(id) {
-    weapon = id;
-    player = newPlayer();
-
-    if (id === 2) {
-        player.maxHp = 120;
-        player.hp = 120;
+    if(type===2){
+        player.maxHp=135;
+        player.hp=135;
     }
 
-    selected = true;
-    paused = false;
-    hideOverlay();
+    enemies=[];
+    projectiles=[];
+    particles=[];
+    medkits=[];
+    pickups=[];
+    effects=[];
+
+    bossSpawned=false;
+    bossDefeated=false;
+    paused=false;
+    gameOver=false;
+    elapsed=0;
+    spawnTimer=1;
+    skillCooldown=0;
+    attackCooldown=0;
+
+    weaponName=era().weapons[type];
+
+    hidePanel();
+    updateHUD();
 }
 
-function spawnEnemy() {
-    let side = Math.random() < 0.5 ? -1 : 1;
-    let hp = 35 * Math.pow(1.035, stage-1);
+function weaponSelection(){
+    showPanel(`
+        <h2>文明轮回</h2>
+        <h3>选择你的初始武器</h3>
+        <div class="choices">
+            <button data-w="0">⚔ 石剑<br>近距离高伤害</button>
+            <button data-w="1">🏹 木弓<br>远距离安全输出</button>
+            <button data-w="2">🛡 石矛与盾<br>攻击距离和生存能力均衡</button>
+        </div>
+    `);
+
+    ui.panel.querySelectorAll("[data-w]").forEach(b=>{
+        b.onclick=()=>startGame(Number(b.dataset.w));
+    });
+}
+
+function resetAll(){
+    player=null;
+    weaponSelection();
+}
+
+function restartGame(){
+    resetAll();
+}
+
+/* ==================== 经验和升级 ==================== */
+
+function gainExperience(amount){
+    xp+=amount*(1+upgrades.experience*0.12);
+
+    while(xp>=xpNeeded){
+        xp-=xpNeeded;
+        level++;
+        totalLevelUps++;
+        xpNeeded=Math.floor(xpNeeded*1.16+2);
+        chooseUpgrade();
+    }
+}
+
+const UPGRADE_LIST=[
+    {name:"武力强化",desc:"攻击伤害增加12%",run:()=>upgrades.damage++},
+    {name:"攻击速度",desc:"攻击速度增加15%",run:()=>upgrades.attackSpeed++},
+    {name:"额外攻击",desc:"攻击次数增加1次",run:()=>upgrades.extraAttack++},
+    {name:"坚韧体魄",desc:"最大生命增加20并恢复20点",run:()=>{
+        player.maxHp+=20;
+        player.hp=Math.min(player.maxHp,player.hp+20);
+        upgrades.health++;
+    }},
+    {name:"防御强化",desc:"受到的伤害减少",run:()=>upgrades.defense++},
+    {name:"武器强化",desc:"攻击范围增加12%",run:()=>upgrades.range++},
+    {name:"火焰附魔",desc:"攻击附加持续火焰伤害",run:()=>upgrades.fire++},
+    {name:"幻影攻击",desc:"增加额外分身攻击",run:()=>upgrades.clone++},
+    {name:"经验增幅",desc:"获得经验增加12%",run:()=>upgrades.experience++},
+    {name:"致命一击",desc:"暴击概率增加8%",run:()=>upgrades.crit++}
+];
+
+function chooseUpgrade(){
+    paused=true;
+
+    const options=[...UPGRADE_LIST]
+        .sort(()=>Math.random()-.5).slice(0,3);
+
+    showPanel(`
+        <h2>等级提升！</h2>
+        <p>当前等级：${level}</p>
+        <div class="choices">
+        ${options.map((o,i)=>`
+            <button data-u="${i}">
+                <strong>${o.name}</strong><br><br>${o.desc}
+            </button>
+        `).join("")}
+        </div>
+    `);
+
+    ui.panel.querySelectorAll("[data-u]").forEach(b=>{
+        b.onclick=()=>{
+            options[Number(b.dataset.u)].run();
+            paused=false;
+            hidePanel();
+            updateHUD();
+        };
+    });
+}
+
+/* ==================== 阶段系统 ==================== */
+
+function stageKillsRequired(){
+    return 8+stage*3+eraIndex*2;
+}
+
+function isBossStage(){
+    const last=stage===era().stages;
+    const laterStage=stage>=6;
+    return last||laterStage;
+}
+
+function stageComplete(){
+    return stageKills>=stageKillsRequired()&&
+        bossDefeated;
+}
+
+function nextStage(){
+    paused=true;
+
+    if(stage>=era().stages){
+        evolveEra();
+        return;
+    }
+
+    stage++;
+    stageKills=0;
+    bossSpawned=false;
+    bossDefeated=false;
+    enemies=[];
+    projectiles=[];
+    spawnTimer=1;
+
+    weaponLevel++;
+    weaponName=era().weapons[weaponType];
+
+    showPanel(`
+        <h2>阶段完成</h2>
+        <h3>${era().name}</h3>
+        <p>武器熟练度提升：${weaponName}</p>
+        <p>选择继续你的文明进化。</p>
+        <button id="next">进入下一阶段</button>
+    `);
+
+    $("next").onclick=()=>{
+        paused=false;
+        hidePanel();
+    };
+}
+
+function evolveEra(){
+    if(eraIndex>=ERAS.length-1){
+        finalEvolution();
+        return;
+    }
+
+    eraIndex++;
+    totalEraEvolutions++;
+    stage=1;
+    stageKills=0;
+    bossSpawned=false;
+    bossDefeated=false;
+
+    enemies=[];
+    projectiles=[];
+    weaponLevel=0;
+    weaponName=era().weapons[weaponType];
+
+    player.maxHp+=15;
+    player.hp=Math.min(player.maxHp,player.hp+35);
+
+    showPanel(`
+        <h2>文明进化成功！</h2>
+        <h3>${era().name}</h3>
+        <p>你的武器已经进化为：${weaponName}</p>
+        <p>生命上限增加，恢复35点生命。</p>
+        <button id="evolveContinue">进入新时代</button>
+    `);
+
+    $("evolveContinue").onclick=()=>{
+        paused=false;
+        hidePanel();
+    };
+}
+
+function finalEvolution(){
+    paused=true;
+
+    showPanel(`
+        <h2>人类文明达到科技巅峰！</h2>
+        <h3>全球科技大爆炸</h3>
+        <p>科技失控，全球核战争爆发。</p>
+        <div id="nuclearScene" class="nuclear-scene">
+            ☢
+        </div>
+        <p>文明终结，新的轮回即将开始。</p>
+        <button id="restartCycle">开启新的文明轮回</button>
+    `);
+
+    $("restartCycle").onclick=()=>{
+        const oldKills=totalKills;
+        const oldEras=totalEraEvolutions;
+        resetAll();
+        totalKills=oldKills;
+        totalEraEvolutions=oldEras;
+    };
+}
+
+/* ==================== 敌人系统 ==================== */
+
+function enemyStats(){
+    return {
+        hp:30*Math.pow(1.16,eraIndex)*Math.pow(1.10,stage-1),
+        damage:7+eraIndex*1.5+stage*.55,
+        defense:Math.min(0.45,eraIndex*.035+stage*.012),
+        speed:42+eraIndex*4+stage*1.5
+    };
+}
+
+function spawnEnemy(){
+    const s=enemyStats();
+    const side=Math.random()<.5?-1:1;
+
+    const brute=Math.random()<.2;
 
     enemies.push({
-        x:side < 0 ? W+30 : -30,
+        x:side<0?W+30:-30,
         y:430,
-        hp:hp,
-        maxHp:hp,
-        speed:45 + stage*1.5 + Math.random()*15,
-        damage:8 + stage*0.45,
-        hit:0,
-        burn:0
+        hp:s.hp*(brute?1.4:1),
+        maxHp:s.hp*(brute?1.4:1),
+        damage:s.damage*(brute?1.35:1),
+        defense:s.defense,
+        speed:s.speed*(brute?.75:1),
+        kind:brute?"brute":"normal",
+        boss:false,
+        burn:0,
+        attackTimer:0
     });
 }
 
-function particle(x,y,color) {
-    for(let i=0;i<7;i++) {
-        particles.push({
-            x:x,
-            y:y,
-            vx:(Math.random()-0.5)*180,
-            vy:(Math.random()-0.5)*180,
-            life:0.5,
-            color:color
-        });
-    }
+function spawnBoss(finalBoss=false){
+    if(bossSpawned)return;
+
+    bossSpawned=true;
+
+    const multiplier=finalBoss?8:4;
+
+    const s=enemyStats();
+
+    enemies.push({
+        x:W+70,
+        y:430,
+        hp:s.hp*multiplier,
+        maxHp:s.hp*multiplier,
+        damage:s.damage*(finalBoss?3.5:2.5),
+        defense:Math.min(.72,s.defense+.35),
+        speed:finalBoss?25:32,
+        kind:"boss",
+        boss:true,
+        finalBoss,
+        burn:0,
+        attackTimer:2.5,
+        warning:0,
+        projectileTimer:2.5,
+        name:finalBoss?"时代终极统治者":"远古巨兽"
+    });
 }
 
-function attack(skill=false) {
-    if(!selected || paused) return;
+/* ==================== Boss 远程攻击 ==================== */
 
-    let now = performance.now();
+function bossAttack(enemy){
+    if(enemy.warning>0)return;
 
-    if(skill) {
-        if(now-skillTime < 5000) return;
-        skillTime = now;
+    enemy.warning=.8;
+    bossWarning=.8;
 
-        if(weapon === 1) {
-            for(let i=-1;i<=1;i++) {
-                bullets.push({
-                    x:player.x,
-                    y:player.y-30,
-                    vx:player.face*500,
-                    vy:i*65,
-                    damage:weapons[weapon].damage*2,
-                    life:1
-                });
-            }
-        } else {
-            enemies.forEach(e=>{
-                let d = Math.abs(e.x-player.x);
-                if(d < 150) {
-                    e.hp -= weapons[weapon].damage*2.5;
-                    e.hit = 0.2;
-                    particle(e.x,e.y-20,"#ffbd59");
-                }
-            });
+    effects.push({
+        type:"warning",
+        x:player.x,
+        y:player.y,
+        life:.8
+    });
+}
 
-            if(weapon === 2) {
-                enemies.forEach(e=>{
-                    if(Math.abs(e.x-player.x)<160) {
-                        e.x += player.face*65;
-                    }
-                });
-            }
-        }
+function fireBossProjectile(enemy){
+    const dx=player.x-enemy.x;
+    const dy=(player.y-28)-(enemy.y-35);
+    const length=Math.hypot(dx,dy)||1;
 
-        particle(player.x,player.y-20,"#ffd166");
+    projectiles.push({
+        x:enemy.x,
+        y:enemy.y-35,
+        vx:dx/length*230,
+        vy:dy/length*230,
+        damage:enemy.damage,
+        life:4,
+        hostile:true,
+        radius:10
+    });
+}
+
+function updateBoss(enemy,dt){
+    if(enemy.x>W-180){
+        enemy.x-=enemy.speed*dt;
         return;
     }
 
-    if(now-attackTime < weapons[weapon].speed /
-        (1+upgrades.speed*0.1)) return;
+    enemy.projectileTimer-=dt;
 
-    attackTime = now;
+    if(enemy.projectileTimer<=0&&enemy.warning<=0){
+        bossAttack(enemy);
+        enemy.projectileTimer=enemy.finalBoss?1.8:2.8;
+    }
 
-    if(weapon === 1) {
-        bullets.push({
-            x:player.x+player.face*20,
-            y:player.y-30,
-            vx:player.face*600,
-            vy:0,
-            damage:weapons[weapon].damage,
-            life:1
-        });
-    } else {
-        enemies.forEach(e=>{
-            let distance = Math.abs(e.x-player.x);
+    if(enemy.warning>0){
+        enemy.warning-=dt;
 
-            if(distance < weapons[weapon].range &&
-               (e.x-player.x)*player.face > -15) {
+        if(enemy.warning<=0){
+            fireBossProjectile(enemy);
+        }
+    }
 
-                e.hp -= weapons[weapon].damage *
-                    (1+upgrades.damage*0.12);
+    // Boss 缓慢接近玩家，但保持远程攻击距离。
+    if(Math.abs(enemy.x-player.x)>145){
+        enemy.x+=Math.sign(player.x-enemy.x)*enemy.speed*.25*dt;
+    }
+}
 
-                e.hit = 0.2;
+/* ==================== 攻击系统 ==================== */
 
-                if(upgrades.fire > 0) {
-                    e.burn = 2;
+function addProjectile(x,y,vx,vy,damage,hostile=false){
+    projectiles.push({
+        x,y,vx,vy,damage,
+        hostile,
+        life:3,
+        radius:hostile?10:5
+    });
+}
+
+function damageEnemy(enemy,damage){
+    const actual=damage*(1-enemy.defense);
+
+    enemy.hp-=actual;
+
+    if(upgrades.fire>0){
+        enemy.burn=Math.max(enemy.burn,2);
+    }
+
+    burst(enemy.x,enemy.y-30,"#f4cf83",5);
+}
+
+function attackEnemy(){
+    const damage=currentWeaponDamage();
+    const range=currentAttackRange();
+
+    const hits=1+upgrades.extraAttack+
+        (legendary?legendary.extraAttacks:0);
+
+    const crit=Math.random()<Math.min(.8,upgrades.crit*.08);
+    const finalDamage=damage*(crit?2:1);
+
+    if(weaponType===1){
+        for(let n=0;n<hits;n++){
+            addProjectile(
+                player.x+player.face*20,
+                player.y-30,
+                player.face*620,
+                n*8,
+                finalDamage
+            );
+        }
+
+        attackAnimationType="bow";
+    }else{
+        attackAnimationType="slash";
+
+        for(const enemy of enemies){
+            const dx=enemy.x-player.x;
+
+            if(Math.abs(dx)<range&&dx*player.face>-18){
+                damageEnemy(enemy,finalDamage);
+
+                for(let n=1;n<hits;n++){
+                    damageEnemy(enemy,finalDamage*.45);
                 }
-
-                particle(e.x,e.y-20,"#e6b66c");
-            }
-        });
-    }
-
-    if(upgrades.echo > 0 && Math.random()<0.15) {
-        enemies.forEach(e=>{
-            if(Math.abs(e.x-player.x)<weapons[weapon].range) {
-                e.hp -= weapons[weapon].damage*0.5;
-                particle(e.x,e.y-20,"#a8d8ff");
-            }
-        });
-    }
-}
-
-function update(dt) {
-    if(paused || !selected) return;
-
-    let left = keys.ArrowLeft || keys.a;
-    let right = keys.ArrowRight || keys.d;
-    let down = keys.ArrowDown || keys.s;
-
-    player.crouch = down;
-
-    player.vx = (right-left)*230;
-
-    if(left) player.face = -1;
-    if(right) player.face = 1;
-
-    player.x += player.vx*dt;
-    player.x = Math.max(20,Math.min(W-20,player.x));
-
-    if((keys.ArrowUp || keys.w || keys[" "]) && player.ground) {
-        player.vy = -480;
-        player.ground = false;
-        keys.ArrowUp = false;
-        keys.w = false;
-        keys[" "] = false;
-    }
-
-    player.vy += 1000*dt;
-    player.y += player.vy*dt;
-
-    if(player.y >= 430) {
-        player.y = 430;
-        player.vy = 0;
-        player.ground = true;
-    }
-
-    player.invincible = Math.max(0,player.invincible-dt);
-
-    if(mouse.down) attack();
-
-    if(performance.now()-spawnTime > Math.max(550,1500-stage*25)) {
-        spawnEnemy();
-        spawnTime = performance.now();
-    }
-
-    enemies.forEach(e=>{
-        let dx = player.x-e.x;
-
-        e.x += Math.sign(dx)*e.speed*dt;
-
-        if(e.burn > 0) {
-            e.burn -= dt;
-            e.hp -= 4*dt;
-        }
-
-        if(Math.abs(dx)<30 &&
-           player.invincible<=0 &&
-           Math.abs(player.y-e.y)<55) {
-
-            player.hp -= Math.max(1,
-                e.damage-upgrades.defense*1.5);
-
-            player.invincible = 0.7;
-            particle(player.x,player.y-20,"#ff6259");
-        }
-    });
-
-    bullets.forEach(b=>{
-        b.x += b.vx*dt;
-        b.y += b.vy*dt;
-        b.life -= dt;
-
-        enemies.forEach(e=>{
-            if(Math.abs(e.x-b.x)<18 &&
-               Math.abs(e.y-30-b.y)<25 &&
-               b.life>0) {
-
-                e.hp -= b.damage;
-                b.life = 0;
-                particle(e.x,e.y-20,"#eac77c");
-            }
-        });
-    });
-
-    bullets = bullets.filter(b=>b.life>0);
-
-    particles.forEach(p=>{
-        p.x += p.vx*dt;
-        p.y += p.vy*dt;
-        p.life -= dt;
-    });
-
-    particles = particles.filter(p=>p.life>0);
-
-    for(let i=enemies.length-1;i>=0;i--) {
-        if(enemies[i].hp<=0) {
-            particle(enemies[i].x,enemies[i].y,"#a8b66a");
-            enemies.splice(i,1);
-
-            kills++;
-            totalKills++;
-
-            xp += 1*(1+upgrades.experience*0.12);
-
-            if(kills >= 8+(stage-1)*2) {
-                finishStage();
-                break;
-            }
-
-            if(xp >= maxXp) {
-                xp -= maxXp;
             }
         }
     }
 
-    if(player.hp <= 0) {
-        player.hp = 0;
-        paused = true;
-
-        showOverlay(`
-            <h2>你倒下了！</h2>
-            <p>累计击杀：${totalKills}</p>
-            <p>到达阶段：${stage}</p>
-            <button onclick="restartGame()">重新开始</button>
-        `);
-    }
-}
-
-function finishStage() {
-    paused = true;
-    kills = 0;
-    stage++;
-    maxXp += 2;
-
-    if(stage > 5) {
-        stage = 5;
-
-        showOverlay(`
-            <h2>石器时代完成！</h2>
-            <p>你已经征服了远古石器时代。</p>
-            <p>累计击杀：${totalKills}</p>
-            <button onclick="continueGame()">继续挑战</button>
-        `);
-
-        return;
-    }
-
-    showUpgrade();
-}
-
-function continueGame() {
-    paused = false;
-    hideOverlay();
-}
-
-function showUpgrade() {
-    let options = [
-        {
-            name:"⚔ 武力强化",
-            desc:"攻击力增加12%",
-            action:()=>upgrades.damage++
-        },
-        {
-            name:"🛡 坚韧体魄",
-            desc:"最大生命增加15，并恢复生命",
-            action:()=>{
-                player.maxHp += 15;
-                player.hp = Math.min(player.maxHp,player.hp+15);
-                upgrades.health++;
-                upgrades.defense++;
+    if(upgrades.clone>0&&Math.random()<.2){
+        for(const enemy of enemies){
+            if(Math.abs(enemy.x-player.x)<range*1.5){
+                damageEnemy(enemy,damage*.5);
             }
-        },
-        {
-            name:"📘 狩猎本能",
-            desc:"经验获取增加12%",
-            action:()=>upgrades.experience++
-        },
-        {
-            name:"🔥 火焰附魔",
-            desc:"攻击附加持续火焰伤害",
-            action:()=>upgrades.fire++
-        },
-        {
-            name:"👥 幻影攻击",
-            desc:"有15%概率触发额外攻击",
-            action:()=>upgrades.echo++
-        },
-        {
-            name:"⚡ 攻击速度",
-            desc:"攻击速度增加10%",
-            action:()=>upgrades.speed++
         }
+    }
+
+    attackAnimation=.3;
+}
+
+function useSkill(){
+    if(skillCooldown>0)return;
+
+    skillCooldown=5;
+
+    const damage=currentWeaponDamage()*2.5;
+
+    if(weaponType===1){
+        for(let i=-2;i<=2;i++){
+            addProjectile(
+                player.x+player.face*20,
+                player.y-30,
+                player.face*550,
+                i*75,
+                damage
+            );
+        }
+    }else{
+        for(const enemy of enemies){
+            if(Math.abs(enemy.x-player.x)<currentAttackRange()*2){
+                damageEnemy(enemy,damage);
+            }
+        }
+    }
+
+    screenShake=.25;
+    burst(player.x,player.y-30,"#ffe08b",20);
+}
+
+/* ==================== 击杀与传奇武器 ==================== */
+
+function createLegendary(){
+    const names=[
+        "远古王者之刃",
+        "天空猎神之弓",
+        "泰坦战争长枪",
+        "不朽者武器"
     ];
 
-    let choices = options.sort(()=>Math.random()-0.5).slice(0,3);
+    const legendaryData={
+        name:pick(names),
+        damageMultiplier:1.85+eraIndex*.1,
+        rangeMultiplier:1.45,
+        extraAttacks:2,
+        color:"#ffd45a"
+    };
 
-    showOverlay(`
-        <h2>阶段 ${stage-1} 完成！</h2>
-        <p>选择一项成长奖励</p>
-        <div class="choices">
-            ${choices.map((o,i)=>`
-                <button onclick="chooseUpgrade(${i})">
-                    ${o.name}<br><br>${o.desc}
-                </button>
-            `).join("")}
-        </div>
-    `);
-
-    window.currentChoices = choices;
+    return legendaryData;
 }
 
-function chooseUpgrade(index) {
-    window.currentChoices[index].action();
-    paused = false;
-    hideOverlay();
+function bossDeath(enemy){
+    totalBossKills++;
+
+    if(Math.random()<(enemy.finalBoss?.65:.35)){
+        pickups.push({
+            x:enemy.x,
+            y:enemy.y-40,
+            type:"legendary",
+            item:createLegendary(),
+            life:25,
+            bob:0
+        });
+    }
+
+    burst(enemy.x,enemy.y-30,"#ffce65",35);
+
+    if(enemy.finalBoss){
+        bossDefeated=true;
+        nextStage();
+    }else{
+        bossDefeated=true;
+        if(stageComplete())nextStage();
+    }
 }
 
-function drawBackground() {
-    let gradient = ctx.createLinearGradient(0,0,0,H);
-    gradient.addColorStop(0,"#243b46");
-    gradient.addColorStop(0.7,"#61705a");
-    gradient.addColorStop(1,"#26372e");
+function enemyDeath(enemy){
+    totalKills++;
+    stageKills++;
 
-    ctx.fillStyle = gradient;
+    gainExperience(enemy.boss?12:2);
+
+    if(!enemy.boss&&Math.random()<.20){
+        medkits.push({
+            x:enemy.x,
+            y:enemy.y-15,
+            life:15,
+            bob:0
+        });
+    }
+
+    if(enemy.boss){
+        bossDeath(enemy);
+    }
+}
+
+/* ==================== 更新逻辑 ==================== */
+
+function updatePlayer(dt){
+    const left=keys.ArrowLeft||keys.a||keys.A;
+    const right=keys.ArrowRight||keys.d||keys.D;
+
+    player.crouch=!!(keys.ArrowDown||keys.s||keys.S);
+    player.vx=(Number(right)-Number(left))*240;
+
+    if(left)player.face=-1;
+    if(right)player.face=1;
+
+    player.x=clamp(player.x+player.vx*dt,20,W-20);
+
+    if((keys.ArrowUp||keys.w||keys.W||keys[" "])&&player.onGround){
+        player.vy=-490;
+        player.onGround=false;
+        keys.ArrowUp=false;
+        keys.w=false;
+        keys.W=false;
+        keys[" "]=false;
+    }
+
+    player.vy+=1050*dt;
+    player.y+=player.vy*dt;
+
+    if(player.y>=430){
+        player.y=430;
+        player.vy=0;
+        player.onGround=true;
+    }
+
+    player.invincible=Math.max(0,player.invincible-dt);
+    player.animation=Math.max(0,player.animation-dt);
+    attackAnimation=Math.max(0,attackAnimation-dt);
+
+    attackCooldown=Math.max(0,attackCooldown-dt);
+    skillCooldown=Math.max(0,skillCooldown-dt);
+    healFlash=Math.max(0,healFlash-dt);
+}
+
+function updateEnemies(dt){
+    for(const enemy of enemies){
+        if(enemy.boss){
+            updateBoss(enemy,dt);
+            continue;
+        }
+
+        const dx=player.x-enemy.x;
+        enemy.x+=Math.sign(dx)*enemy.speed*dt;
+
+        if(enemy.burn>0){
+            enemy.burn-=dt;
+            enemy.hp-=6*dt;
+        }
+
+        if(Math.abs(dx)<29&&player.invincible<=0){
+            player.hp-=Math.max(
+                1,
+                enemy.damage-upgrades.defense*1.5
+            );
+
+            player.invincible=.7;
+            screenShake=.12;
+        }
+    }
+}
+
+function updateProjectiles(dt){
+    for(const p of projectiles){
+        p.x+=p.vx*dt;
+        p.y+=p.vy*dt;
+        p.life-=dt;
+
+        if(p.hostile){
+            const distance=Math.hypot(
+                p.x-player.x,
+                p.y-(player.y-25)
+            );
+
+            if(distance<p.radius+17&&player.invincible<=0){
+                player.hp-=Math.max(
+                    1,
+                    p.damage-upgrades.defense*1.5
+                );
+
+                player.invincible=.8;
+                p.life=0;
+                burst(player.x,player.y-25,"#ff654f",10);
+            }
+        }else{
+            for(const enemy of enemies){
+                if(Math.hypot(p.x-enemy.x,p.y-(enemy.y-28))<24){
+                    damageEnemy(enemy,p.damage);
+                    p.life=0;
+                    break;
+                }
+            }
+        }
+    }
+
+    projectiles=projectiles.filter(p=>p.life>0);
+}
+
+function updatePickups(dt){
+    for(const m of medkits){
+        m.life-=dt;
+        m.bob+=dt*5;
+
+        if(Math.hypot(m.x-player.x,m.y-(player.y-25))<36){
+            player.hp=player.maxHp;
+            m.life=0;
+            healFlash=.8;
+            burst(player.x,player.y-25,"#7aff9a",15);
+        }
+    }
+
+    medkits=medkits.filter(m=>m.life>0);
+
+    for(const item of pickups){
+        item.life-=dt;
+        item.bob+=dt*3;
+
+        // 传奇装备自动拾取
+        if(Math.hypot(item.x-player.x,item.y-(player.y-30))<90){
+            legendary=item.item;
+            weaponName=legendary.name;
+            item.life=0;
+
+            showPanel(`
+                <h2 style="color:#ffd45a">★ 传奇武器获得！</h2>
+                <h3>${legendary.name}</h3>
+                <p>攻击倍率：${legendary.damageMultiplier.toFixed(2)}倍</p>
+                <p>攻击范围：增加45%</p>
+                <p>额外攻击次数：+2</p>
+                <button id="collectLegendary">继续战斗</button>
+            `);
+
+            paused=true;
+            $("collectLegendary").onclick=()=>{
+                paused=false;
+                hidePanel();
+            };
+        }
+    }
+
+    pickups=pickups.filter(p=>p.life>0);
+}
+
+function updateDeaths(){
+    for(let i=enemies.length-1;i>=0;i--){
+        const enemy=enemies[i];
+
+        if(enemy.hp<=0){
+            enemies.splice(i,1);
+            enemyDeath(enemy);
+        }
+    }
+}
+
+function update(dt){
+    if(paused||!player||gameOver)return;
+
+    elapsed+=dt;
+
+    updatePlayer(dt);
+
+    if(mouse.down&&attackCooldown<=0){
+        attackEnemy();
+        attackCooldown=currentAttackSpeed();
+    }
+
+    if(elapsed>=spawnTimer&&!bossSpawned){
+        const bossStage=isBossStage();
+
+        if(bossStage&&stageKills>=stageKillsRequired()-2){
+            spawnBoss(stage===era().stages);
+        }else if(enemies.filter(e=>!e.boss).length<Math.min(
+            9,2+Math.floor((upgrades.damage+upgrades.health)/2)
+                +Math.floor(stage/3)
+        )){
+            spawnEnemy();
+        }
+
+        spawnTimer=elapsed+Math.max(
+            .8,
+            3-eraIndex*.18-stage*.06
+        );
+    }
+
+    updateEnemies(dt);
+    updateProjectiles(dt);
+    updatePickups(dt);
+    updateDeaths();
+
+    if(!isBossStage()&&stageKills>=stageKillsRequired()){
+        nextStage();
+    }
+
+    if(isBossStage()&&bossDefeated&&
+        stageKills>=stageKillsRequired()){
+        nextStage();
+    }
+
+    if(player.hp<=0){
+        player.hp=0;
+        gameOver=true;
+        paused=true;
+
+        showPanel(`
+            <h2>文明暂时终结</h2>
+            <p>累计击杀：${totalKills}</p>
+            <p>累计时代进化：${totalEraEvolutions}</p>
+            <p>到达：${era().name} 第${stage}阶段</p>
+            <button id="again">重新开始</button>
+        `);
+
+        $("again").onclick=()=>{
+            gameOver=false;
+            resetAll();
+        };
+    }
+
+    screenShake=Math.max(0,screenShake-dt);
+    updateHUD();
+}
+
+/* ==================== 绘制背景 ==================== */
+
+function drawBackground(){
+    const bg=ctx.createLinearGradient(0,0,0,H);
+
+    bg.addColorStop(0,"#233d4b");
+    bg.addColorStop(.65,era().color);
+    bg.addColorStop(1,"#3b4332");
+
+    ctx.fillStyle=bg;
     ctx.fillRect(0,0,W,H);
 
-    ctx.fillStyle = "#40564b";
+    // 太阳
+    ctx.fillStyle="#e9ca85";
+    ctx.fillRect(W-180,65,50,50);
 
-    for(let i=0;i<8;i++) {
-        let x=i*145;
+    // 山脉
+    for(let i=0;i<9;i++){
+        const x=i*130;
+
+        ctx.fillStyle=i%2?"#4c6855":"#40564a";
         ctx.beginPath();
-        ctx.moveTo(x,390);
-        ctx.lineTo(x+70,240+(i%3)*30);
-        ctx.lineTo(x+155,390);
+        ctx.moveTo(x,400);
+        ctx.lineTo(x+65,215+(i%3)*25);
+        ctx.lineTo(x+145,400);
         ctx.fill();
     }
 
-    ctx.fillStyle = "#e9c77d";
-    ctx.fillRect(760,75,48,48);
+    // 云朵
+    for(let i=0;i<5;i++){
+        const x=(i*215+70)%W;
+        const y=90+(i%3)*35;
 
-    ctx.fillStyle = "#493c2d";
+        ctx.fillStyle="#b8c4b2";
+        ctx.fillRect(x,y,50,9);
+        ctx.fillRect(x+12,y-8,23,13);
+        ctx.fillRect(x+32,y-3,23,10);
+    }
+
+    // 树木
+    for(let i=0;i<10;i++){
+        const x=i*115+30;
+
+        ctx.fillStyle="#60452d";
+        ctx.fillRect(x-5,345,10,85);
+
+        ctx.fillStyle="#355d3c";
+        ctx.fillRect(x-24,290,48,58);
+
+        ctx.fillStyle="#547a49";
+        ctx.fillRect(x-17,272,34,30);
+    }
+
+    // 地面
+    ctx.fillStyle="#59442e";
     ctx.fillRect(0,431,W,109);
 
-    ctx.fillStyle = "#84915a";
+    ctx.fillStyle="#8c9b5b";
     ctx.fillRect(0,431,W,8);
 
-    for(let i=0;i<40;i++) {
-        ctx.fillStyle = i%2 ? "#62503a" : "#786044";
-        ctx.fillRect(i*27,450+(i%3)*15,15,5);
+    for(let i=0;i<55;i++){
+        const x=i*19;
+
+        ctx.fillStyle=i%2?"#745b3d":"#806448";
+        ctx.fillRect(x,450+(i%4)*17,13,4);
+
+        if(i%3===0){
+            ctx.fillStyle="#71904e";
+            ctx.fillRect(x+3,420,3,11);
+            ctx.fillRect(x+8,416,3,12);
+        }
     }
+
+    // 灌木和石块
+    for(let i=0;i<12;i++){
+        const x=(i*90+30)%W;
+
+        ctx.fillStyle="#6f765f";
+        ctx.fillRect(x,416,22,15);
+
+        ctx.fillStyle="#9ca080";
+        ctx.fillRect(x+4,412,12,6);
+
+        ctx.fillStyle="#466c42";
+        ctx.fillRect(x-10,420,10,10);
+    }
+
+    // 小屋
+    drawHut(95,431);
+    drawHut(W-190,431);
+
+    // 篝火
+    ctx.fillStyle="#76502e";
+    ctx.fillRect(W*.52,423,25,5);
+
+    ctx.fillStyle="#eb8d39";
+    ctx.fillRect(W*.52+7,410,12,14);
+
+    ctx.fillStyle="#ffe18a";
+    ctx.fillRect(W*.52+11,403,5,10);
 }
 
-function drawPlayer() {
-    let p = player;
+function drawHut(x,base){
+    ctx.fillStyle="#92704a";
+    ctx.fillRect(x,base-43,72,43);
+
+    ctx.fillStyle="#5b402b";
+    ctx.beginPath();
+    ctx.moveTo(x-10,base-44);
+    ctx.lineTo(x+36,base-82);
+    ctx.lineTo(x+82,base-44);
+    ctx.fill();
+
+    ctx.fillStyle="#38291f";
+    ctx.fillRect(x+28,base-28,16,28);
+}
+
+/* ==================== 绘制人物 ==================== */
+
+function drawPlayer(){
+    const p=player;
 
     ctx.save();
     ctx.translate(p.x,p.y);
     ctx.scale(p.face,1);
 
-    ctx.fillStyle = "#25211d";
-    ctx.fillRect(-11,0,22,5);
+    if(p.invincible>0&&Math.floor(performance.now()/80)%2===0){
+        ctx.globalAlpha=.45;
+    }
 
-    ctx.fillStyle = "#b18a54";
-    ctx.fillRect(-9,-34,18,p.crouch?22:26);
+    // 腿
+    ctx.fillStyle="#38291f";
+    ctx.fillRect(-10,-13,7,13);
+    ctx.fillRect(3,-13,7,13);
 
-    ctx.fillStyle = "#d7a477";
-    ctx.fillRect(-8,-49,16,15);
+    // 身体
+    ctx.fillStyle="#997449";
+    ctx.fillRect(-10,-36,20,p.crouch?22:27);
 
-    ctx.fillStyle = "#3a2821";
-    ctx.fillRect(-10,-52,20,6);
+    // 头
+    ctx.fillStyle="#d4a177";
+    ctx.fillRect(-8,-51,16,15);
 
-    ctx.fillStyle = "#e9d0a6";
-    ctx.fillRect(2,-44,3,3);
+    ctx.fillStyle="#493326";
+    ctx.fillRect(-11,-55,22,6);
 
-    ctx.fillStyle = "#61402a";
-    ctx.fillRect(-8,-12,7,12);
-    ctx.fillRect(2,-12,7,12);
+    ctx.fillStyle="#241b16";
+    ctx.fillRect(2,-46,3,3);
 
-    ctx.strokeStyle = weapon===1 ? "#d9d2a2" : "#ded6bd";
-    ctx.lineWidth = 4;
+    // 攻击动作
+    if(attackAnimation>0&&attackAnimationType==="slash"){
+        ctx.strokeStyle="#fff0ad";
+        ctx.lineWidth=5;
 
-    ctx.beginPath();
-    ctx.moveTo(8,-30);
-    ctx.lineTo(weapon===2?42:weapon===1?32:27,-36);
-    ctx.stroke();
+        ctx.beginPath();
+        ctx.arc(8,-32,42,-1.3,.8);
+        ctx.stroke();
+
+        ctx.strokeStyle=legendary?"#ffe26d":"#e1ded0";
+        ctx.lineWidth=6;
+
+        ctx.beginPath();
+        ctx.moveTo(8,-30);
+        ctx.lineTo(42,-48);
+        ctx.stroke();
+    }
+
+    if(attackAnimation>0&&attackAnimationType==="bow"){
+        ctx.strokeStyle="#e4d3a6";
+        ctx.lineWidth=3;
+
+        ctx.beginPath();
+        ctx.arc(22,-32,20,-1.2,1.2);
+        ctx.stroke();
+    }
+
+    if(legendary){
+        ctx.shadowBlur=15;
+        ctx.shadowColor="#ffd45a";
+    }
 
     ctx.restore();
+    ctx.globalAlpha=1;
+    ctx.shadowBlur=0;
+
+    if(healFlash>0){
+        ctx.strokeStyle="#76ff9b";
+        ctx.lineWidth=4;
+        ctx.globalAlpha=healFlash;
+        ctx.beginPath();
+        ctx.arc(p.x,p.y-25,40,0,Math.PI*2);
+        ctx.stroke();
+        ctx.globalAlpha=1;
+    }
 }
 
-function drawEnemies() {
-    enemies.forEach(e=>{
-        ctx.fillStyle = "#38251c";
-        ctx.fillRect(e.x-14,e.y-35,28,30);
+function drawEnemies(){
+    for(const e of enemies){
+        if(e.boss){
+            ctx.fillStyle=e.finalBoss?"#5d276c":"#714b39";
+            ctx.fillRect(e.x-35,e.y-85,70,82);
 
-        ctx.fillStyle = "#718c45";
-        ctx.fillRect(e.x-12,e.y-38,24,24);
+            ctx.fillStyle="#e6c16d";
+            ctx.fillRect(e.x-22,e.y-70,10,10);
+            ctx.fillRect(e.x+12,e.y-70,10,10);
 
-        ctx.fillStyle = "#f7d66b";
-        ctx.fillRect(e.x+3,e.y-31,4,4);
+            // Boss 血条
+            ctx.fillStyle="#241b27";
+            ctx.fillRect(W/2-190,20,380,14);
 
-        ctx.fillStyle = "#241a15";
-        ctx.fillRect(e.x-9,e.y-7,7,10);
-        ctx.fillRect(e.x+3,e.y-7,7,10);
+            ctx.fillStyle=e.finalBoss?"#b83fcb":"#dc594c";
+            ctx.fillRect(
+                W/2-190,
+                20,
+                380*Math.max(0,e.hp/e.maxHp),
+                14
+            );
 
-        ctx.fillStyle = "#311f19";
-        ctx.fillRect(e.x-16,e.y-47,32,4);
+            ctx.fillStyle="white";
+            ctx.font="14px sans-serif";
+            ctx.textAlign="center";
+            ctx.fillText(e.name,W/2,16);
+            ctx.textAlign="left";
+        }else{
+            ctx.fillStyle=e.kind==="brute"?"#806044":"#718c45";
+            ctx.fillRect(e.x-13,e.y-38,26,30);
 
-        ctx.fillStyle = "#e45d4b";
-        ctx.fillRect(e.x-16,e.y-47,
-            32*Math.max(0,e.hp/e.max),4);
-    });
+            ctx.fillStyle="#d4b27c";
+            ctx.fillRect(e.x-8,e.y-46,16,12);
+
+            ctx.fillStyle="#f6d16c";
+            ctx.fillRect(e.x+3,e.y-42,4,4);
+
+            ctx.fillStyle="#e35a4b";
+            ctx.fillRect(
+                e.x-15,
+                e.y-52,
+                30*Math.max(0,e.hp/e.maxHp),
+                4
+            );
+        }
+    }
 }
 
-function draw() {
+function drawObjects(){
+    for(const p of projectiles){
+        ctx.fillStyle=p.hostile?"#f05d52":"#f0d59a";
+
+        ctx.save();
+        ctx.translate(p.x,p.y);
+        ctx.rotate(Math.atan2(p.vy,p.vx));
+        ctx.fillRect(-8,-3,18,5);
+        ctx.restore();
+    }
+
+    for(const m of medkits){
+        const y=m.y+Math.sin(m.bob)*3;
+
+        ctx.fillStyle="#f8f1dc";
+        ctx.fillRect(m.x-11,y-10,22,20);
+
+        ctx.fillStyle="#e44848";
+        ctx.fillRect(m.x-3,y-8,6,16);
+        ctx.fillRect(m.x-8,y-3,16,6);
+    }
+
+    for(const item of pickups){
+        const y=item.y+Math.sin(item.bob)*6;
+
+        ctx.shadowBlur=20;
+        ctx.shadowColor="#ffd45a";
+        ctx.fillStyle="#ffd45a";
+        ctx.fillRect(item.x-13,y-13,26,26);
+        ctx.shadowBlur=0;
+
+        ctx.fillStyle="#fff3bd";
+        ctx.font="18px sans-serif";
+        ctx.fillText("★",item.x-9,y+6);
+    }
+
+    for(const e of effects){
+        ctx.globalAlpha=Math.max(0,e.life);
+        ctx.strokeStyle="#ff6259";
+        ctx.lineWidth=4;
+        ctx.strokeRect(e.x-45,e.y-55,90,75);
+        ctx.globalAlpha=1;
+    }
+}
+
+function drawParticles(){
+    for(const p of particles){
+        ctx.globalAlpha=clamp(p.life,0,1);
+        ctx.fillStyle=p.color;
+        ctx.fillRect(p.x,p.y,4,4);
+    }
+
+    ctx.globalAlpha=1;
+}
+
+function drawHUD(){
+    ctx.fillStyle="#252d2d";
+    ctx.fillRect(18,18,220,9);
+
+    ctx.fillStyle="#dc584d";
+    ctx.fillRect(
+        18,18,
+        220*clamp(player.hp/player.maxHp,0,1),
+        9
+    );
+
+    ctx.fillStyle="#e5c45d";
+    ctx.fillRect(
+        18,33,
+        220*clamp(xp/xpNeeded,0,1),
+        5
+    );
+}
+
+function render(){
+    ctx.save();
+
+    if(screenShake>0){
+        ctx.translate(rand(-3,3),rand(-3,3));
+    }
+
     drawBackground();
 
-    if(!player) return;
+    if(player){
+        drawEnemies();
+        drawPlayer();
+        drawObjects();
+        drawParticles();
+        drawHUD();
+    }
 
-    drawEnemies();
-    drawPlayer();
+    ctx.restore();
 
-    bullets.forEach(b=>{
-        ctx.fillStyle = "#f1d18b";
-        ctx.fillRect(b.x-7,b.y-2,15,4);
-    });
-
-    particles.forEach(p=>{
-        ctx.globalAlpha = Math.max(0,p.life*2);
-        ctx.fillStyle = p.color;
-        ctx.fillRect(p.x,p.y,4,4);
-    });
-
-    ctx.globalAlpha = 1;
-
-    ctx.fillStyle = "#293c3d";
-    ctx.fillRect(18,18,220,8);
-
-    ctx.fillStyle = "#d65d4c";
-    ctx.fillRect(18,18,220*player.hp/player.maxHp,8);
-
-    ctx.fillStyle = "#e6c15f";
-    ctx.fillRect(18,31,220*xp/maxXp,5);
-
-    document.getElementById("era").textContent =
-        `远古石器时代 · 阶段 ${stage}/5`;
-
-    document.getElementById("hp").textContent =
-        `生命：${Math.ceil(player.hp)}/${player.maxHp}`;
-
-    document.getElementById("xp").textContent =
-        `经验：${Math.floor(xp)}/${maxXp}`;
-
-    document.getElementById("kills").textContent =
-        `本阶段击杀：${kills} · 累计：${totalKills}`;
-
-    document.getElementById("weapon").textContent =
-        `武器：${weapons[weapon].name}`;
+    if(player)updateHUD();
 }
 
-function loop(time) {
-    let dt = Math.min(0.033,(time-lastTime)/1000);
-    lastTime = time;
-
-    update(dt);
-    draw();
-
-    requestAnimationFrame(loop);
-}
+/* ==================== 操作控制 ==================== */
 
 window.addEventListener("keydown",e=>{
-    keys[e.key] = true;
+    keys[e.key]=true;
 
-    if(["ArrowUp","ArrowDown","ArrowLeft","ArrowRight"," "].includes(e.key)) {
+    if(["ArrowUp","ArrowDown","ArrowLeft","ArrowRight"," "].includes(e.key)){
         e.preventDefault();
     }
 });
 
 window.addEventListener("keyup",e=>{
-    keys[e.key] = false;
+    keys[e.key]=false;
 });
 
 canvas.addEventListener("mousemove",e=>{
-    let rect = canvas.getBoundingClientRect();
+    const r=canvas.getBoundingClientRect();
 
-    mouse.x = (e.clientX-rect.left)*W/rect.width;
-    mouse.y = (e.clientY-rect.top)*H/rect.height;
+    mouse.x=(e.clientX-r.left)*W/r.width;
+    mouse.y=(e.clientY-r.top)*H/r.height;
 
-    if(selected) {
-        player.face = mouse.x >= player.x ? 1 : -1;
+    if(player&&!paused){
+        player.face=mouse.x>=player.x?1:-1;
     }
 });
 
 canvas.addEventListener("mousedown",e=>{
-    if(e.button===0) {
-        mouse.down = true;
-        if(weapon===1) attack();
+    if(e.button===0){
+        mouse.down=true;
     }
 
-    if(e.button===2) attack(true);
+    if(e.button===2){
+        useSkill();
+    }
 });
 
 window.addEventListener("mouseup",()=>{
-    mouse.down = false;
+    mouse.down=false;
 });
 
-canvas.addEventListener("contextmenu",e=>{
-    e.preventDefault();
-});
+canvas.addEventListener("contextmenu",e=>e.preventDefault());
 
-restartGame();
-requestAnimationFrame(loop);
+/* ==================== 主循环 ==================== */
 
-
-/* ==========================================
-   CIVILIZATION EVOLUTION V0.2
-   新增：满血包、敌人成长、攻击动画、环境细节、动态刷怪
-   请将本段完整添加到 game.js 最底部
-========================================== */
-
-// ---------- 1. 医疗包系统 ----------
-
-let v02Medkits = [];
-let v02HealFlash = 0;
-
-function v02PatchEnemyDrops() {
-    if (!enemies || enemies._v02Patched) return;
-
-    const originalSplice = enemies.splice;
-
-    enemies.splice = function(start, count, ...items) {
-        const removed = originalSplice.call(this, start, count, ...items);
-
-        removed.forEach(enemy => {
-            if (enemy && enemy.hp <= 0) {
-                // 20%概率掉落满血包
-                if (Math.random() < 0.20) {
-                    v02Medkits.push({
-                        x: enemy.x,
-                        y: enemy.y - 15,
-                        vy: -150,
-                        life: 12,
-                        bob: 0
-                    });
-
-                    particle(enemy.x, enemy.y - 15, "#75ff9b");
-                }
-            }
-        });
-
-        return removed;
-    };
-
-    enemies._v02Patched = true;
-}
-
-// ---------- 2. 保留原始重开功能 ----------
-
-const v02OriginalRestart = restartGame;
-
-restartGame = function() {
-    v02Medkits = [];
-    v02HealFlash = 0;
-
-    v02OriginalRestart();
-
-    v02PatchEnemyDrops();
-};
-
-v02PatchEnemyDrops();
-
-
-// ---------- 3. 满血包物理与拾取 ----------
-
-const v02OriginalUpdate = update;
-
-update = function(dt) {
-    v02OriginalUpdate(dt);
-
-    if (!selected || !player) return;
-
-    v02HealFlash = Math.max(0, v02HealFlash - dt);
-
-    v02Medkits.forEach(m => {
-        m.vy += 450 * dt;
-        m.y += m.vy * dt;
-        m.life -= dt;
-        m.bob += dt * 5;
-
-        if (m.y > 414) {
-            m.y = 414;
-            m.vy = 0;
-        }
-
-        // 靠近医疗包，立即恢复满血
-        const distance = Math.hypot(
-            player.x - m.x,
-            (player.y - 25) - m.y
-        );
-
-        if (distance < 38 && m.life > 0) {
-            player.hp = player.maxHp;
-
-            v02HealFlash = 0.8;
-
-            particle(
-                player.x,
-                player.y - 25,
-                "#75ff9b"
-            );
-
-            m.life = 0;
-        }
-    });
-
-    v02Medkits = v02Medkits.filter(m => m.life > 0);
-};
-
-
-// ---------- 4. 绘制医疗包 ----------
-
-const v02OriginalDraw = draw;
-
-draw = function() {
-    v02OriginalDraw();
-
-    if (!player) return;
-
-    v02Medkits.forEach(m => {
-        const y = m.y + Math.sin(m.bob) * 3;
-
-        ctx.save();
-
-        // 白色医疗包
-        ctx.fillStyle = "#f5f2df";
-        ctx.fillRect(m.x - 11, y - 10, 22, 20);
-
-        // 红色十字
-        ctx.fillStyle = "#e34444";
-        ctx.fillRect(m.x - 3, y - 8, 6, 16);
-        ctx.fillRect(m.x - 8, y - 3, 16, 6);
-
-        // 高光
-        ctx.fillStyle = "#ffffff";
-        ctx.fillRect(m.x - 9, y - 8, 4, 3);
-
-        ctx.restore();
-    });
-
-    // 满血恢复视觉效果
-    if (v02HealFlash > 0) {
-        ctx.save();
-
-        ctx.globalAlpha = v02HealFlash;
-        ctx.strokeStyle = "#76ff9b";
-        ctx.lineWidth = 4;
-
-        ctx.beginPath();
-        ctx.arc(player.x, player.y - 27, 40, 0, Math.PI * 2);
-        ctx.stroke();
-
-        ctx.restore();
-    }
-};
-
-
-// ---------- 5. 敌人前期降低血量，后期成长 ----------
-
-const v02OriginalSpawn = spawnEnemy;
-
-spawnEnemy = function() {
-
-    // 根据玩家成长逐渐提高场上敌人数量
-    const power =
-        upgrades.damage +
-        upgrades.defense +
-        upgrades.health +
-        upgrades.speed * 0.5;
-
-    const maxEnemies = Math.min(
-        9,
-        2 + Math.floor(power / 1.5) +
-        Math.floor((stage - 1) / 2)
+function gameLoop(time){
+    const dt=Math.min(
+        .033,
+        Math.max(0,(time-lastTime)/1000)
     );
 
-    if (enemies.length >= maxEnemies) return;
+    lastTime=time;
 
-    // 前期敌人血量较低，后期逐渐提高
-    const hp = 19 * Math.pow(1.12, stage - 1);
+    update(dt);
+    render();
 
-    const side = Math.random() < 0.5 ? -1 : 1;
+    requestAnimationFrame(gameLoop);
+}
 
-    function createEnemy() {
-        enemies.push({
-            x: side < 0 ? W + 30 : -30,
-            y: 430,
-
-            hp: hp,
-            maxHp: hp,
-
-            speed: 43 + stage * 1.5 + Math.random() * 15,
-
-            damage: 7 + stage * 0.55,
-
-            hit: 0,
-            burn: 0
-        });
-    }
-
-    createEnemy();
-
-    // 玩家成长以后，偶尔额外生成敌人
-    if (power >= 4 && enemies.length < maxEnemies &&
-        Math.random() < 0.30) {
-        createEnemy();
-    }
-};
-
-
-// ---------- 6. 攻击动画系统 ----------
-
-let v02AttackUntil = 0;
-let v02AttackType = "swing";
-let v02AttackDirection = 1;
-
-const v02OriginalAttack = attack;
-
-attack = function(skill = false) {
-
-    const oldAttack = attackTime;
-    const oldSkill = skillTime;
-
-    v02OriginalAttack(skill);
-
-    if (attackTime !== oldAttack || skillTime !== oldSkill) {
-
-        v02AttackUntil = performance.now() + 260;
-
-        v02AttackType = weapon === 1 ? "bow" : "swing";
-
-        v02AttackDirection = player.face;
-    }
-};
-
-
-// 在原人物绘制完成后添加挥砍动作
-const v02OriginalDrawPlayer = drawPlayer;
-
-drawPlayer = function() {
-
-    v02OriginalDrawPlayer();
-
-    if (!player) return;
-
-    const remaining = v02AttackUntil - performance.now();
-
-    if (remaining <= 0) return;
-
-    const progress = 1 - remaining / 260;
-
-    ctx.save();
-
-    ctx.translate(player.x, player.y);
-    ctx.scale(player.face, 1);
-
-    if (v02AttackType === "swing") {
-
-        // 武器挥砍弧线
-        ctx.strokeStyle = "#fff0b0";
-        ctx.lineWidth = 5;
-
-        ctx.globalAlpha = 1 - progress;
-
-        ctx.beginPath();
-
-        ctx.arc(
-            8,
-            -34,
-            43,
-            -1.4 + progress * 0.3,
-            0.2 + progress * 1.8
-        );
-
-        ctx.stroke();
-
-        // 刀光
-        ctx.strokeStyle = "#ffffff";
-        ctx.lineWidth = 2;
-
-        ctx.beginPath();
-        ctx.moveTo(10, -30);
-        ctx.lineTo(40, -55 + progress * 25);
-        ctx.stroke();
-
-    } else {
-
-        // 弓箭拉弦特效
-        ctx.strokeStyle = "#e7d9a7";
-        ctx.lineWidth = 3;
-
-        ctx.beginPath();
-        ctx.arc(22, -33, 19, -1.2, 1.2);
-        ctx.stroke();
-
-        ctx.strokeStyle = "#ffffff";
-        ctx.beginPath();
-
-        ctx.moveTo(16, -50);
-        ctx.lineTo(20 - 9 * (1 - progress), -33);
-        ctx.lineTo(16, -15);
-
-        ctx.stroke();
-    }
-
-    ctx.restore();
-};
-
-
-// ---------- 7. 石器时代背景细节增强 ----------
-
-drawBackground = function() {
-
-    const sky = ctx.createLinearGradient(0, 0, 0, H);
-
-    sky.addColorStop(0, "#203e50");
-    sky.addColorStop(0.55, "#82936d");
-    sky.addColorStop(1, "#344431");
-
-    ctx.fillStyle = sky;
-    ctx.fillRect(0, 0, W, H);
-
-    // 太阳
-    ctx.fillStyle = "#f5d68a";
-    ctx.fillRect(760, 65, 55, 55);
-
-    // 远处山脉
-    for (let i = 0; i < 9; i++) {
-
-        const x = i * 125;
-
-        ctx.fillStyle = i % 2 ? "#506d58" : "#40594c";
-
-        ctx.beginPath();
-        ctx.moveTo(x, 410);
-        ctx.lineTo(x + 65, 225 + (i % 3) * 30);
-        ctx.lineTo(x + 145, 410);
-        ctx.fill();
-    }
-
-    // 云朵
-    for (let i = 0; i < 5; i++) {
-
-        const x = (i * 215 + 70) % W;
-        const y = 100 + (i % 3) * 30;
-
-        ctx.fillStyle = "#b9c5b1";
-
-        ctx.fillRect(x, y, 55, 10);
-        ctx.fillRect(x + 12, y - 9, 25, 12);
-        ctx.fillRect(x + 35, y - 4, 25, 10);
-    }
-
-    // 地面
-    ctx.fillStyle = "#58452e";
-    ctx.fillRect(0, 431, W, 109);
-
-    ctx.fillStyle = "#8c9d59";
-    ctx.fillRect(0, 431, W, 8);
-
-    // 草地纹理
-    for (let i = 0; i < 65; i++) {
-
-        const x = i * 16;
-
-        ctx.fillStyle = i % 2 ? "#776044" : "#685039";
-        ctx.fillRect(x, 450 + (i % 4) * 15, 12, 4);
-
-        if (i % 3 === 0) {
-            ctx.fillStyle = "#77914e";
-            ctx.fillRect(x + 3, 420, 3, 12);
-            ctx.fillRect(x + 7, 416, 3, 10);
-        }
-    }
-
-    // 树木
-    for (let i = 0; i < 10; i++) {
-
-        const x = i * 115 + 35;
-
-        ctx.fillStyle = "#62442c";
-        ctx.fillRect(x - 5, 355, 10, 76);
-
-        ctx.fillStyle = "#345b3b";
-        ctx.fillRect(x - 25, 300, 50, 55);
-
-        ctx.fillStyle = "#52794a";
-        ctx.fillRect(x - 18, 280, 36, 35);
-
-        ctx.fillStyle = "#718b4f";
-        ctx.fillRect(x - 8, 266, 16, 20);
-    }
-
-    // 原始部落小屋
-    function hut(x) {
-
-        ctx.fillStyle = "#94704b";
-        ctx.fillRect(x, 386, 70, 45);
-
-        ctx.fillStyle = "#59402c";
-
-        ctx.beginPath();
-        ctx.moveTo(x - 10, 389);
-        ctx.lineTo(x + 35, 350);
-        ctx.lineTo(x + 80, 389);
-        ctx.fill();
-
-        ctx.fillStyle = "#35271f";
-        ctx.fillRect(x + 27, 400, 17, 31);
-
-        ctx.fillStyle = "#d6b16b";
-        ctx.fillRect(x + 8, 397, 11, 10);
-    }
-
-    hut(100);
-    hut(810);
-
-    // 岩石
-    for (let i = 0; i < 12; i++) {
-
-        const x = (i * 91 + 35) % W;
-
-        ctx.fillStyle = "#737b67";
-        ctx.fillRect(x, 418, 22, 13);
-
-        ctx.fillStyle = "#9ba087";
-        ctx.fillRect(x + 4, 414, 12, 6);
-    }
-
-    // 蕨类植物
-    for (let i = 0; i < 12; i++) {
-
-        const x = (i * 83 + 20) % W;
-
-        ctx.strokeStyle = "#568047";
-        ctx.lineWidth = 3;
-
-        ctx.beginPath();
-        ctx.moveTo(x, 430);
-        ctx.lineTo(x - 12, 410);
-        ctx.moveTo(x, 430);
-        ctx.lineTo(x + 12, 408);
-        ctx.moveTo(x, 430);
-        ctx.lineTo(x, 405);
-        ctx.stroke();
-    }
-
-    // 篝火
-    ctx.fillStyle = "#754a2d";
-    ctx.fillRect(475, 423, 30, 6);
-
-    ctx.fillStyle = "#e88b35";
-    ctx.fillRect(484, 407, 12, 16);
-
-    ctx.fillStyle = "#ffe18a";
-    ctx.fillRect(488, 402, 5, 10);
-};
-
-console.log("Civilization Evolution V0.2 loaded!");
+resetAll();
+requestAnimationFrame(gameLoop);
