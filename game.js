@@ -647,3 +647,459 @@ canvas.addEventListener("contextmenu",e=>{
 
 restartGame();
 requestAnimationFrame(loop);
+
+
+/* ==========================================
+   CIVILIZATION EVOLUTION V0.2
+   新增：满血包、敌人成长、攻击动画、环境细节、动态刷怪
+   请将本段完整添加到 game.js 最底部
+========================================== */
+
+// ---------- 1. 医疗包系统 ----------
+
+let v02Medkits = [];
+let v02HealFlash = 0;
+
+function v02PatchEnemyDrops() {
+    if (!enemies || enemies._v02Patched) return;
+
+    const originalSplice = enemies.splice;
+
+    enemies.splice = function(start, count, ...items) {
+        const removed = originalSplice.call(this, start, count, ...items);
+
+        removed.forEach(enemy => {
+            if (enemy && enemy.hp <= 0) {
+                // 20%概率掉落满血包
+                if (Math.random() < 0.20) {
+                    v02Medkits.push({
+                        x: enemy.x,
+                        y: enemy.y - 15,
+                        vy: -150,
+                        life: 12,
+                        bob: 0
+                    });
+
+                    particle(enemy.x, enemy.y - 15, "#75ff9b");
+                }
+            }
+        });
+
+        return removed;
+    };
+
+    enemies._v02Patched = true;
+}
+
+// ---------- 2. 保留原始重开功能 ----------
+
+const v02OriginalRestart = restartGame;
+
+restartGame = function() {
+    v02Medkits = [];
+    v02HealFlash = 0;
+
+    v02OriginalRestart();
+
+    v02PatchEnemyDrops();
+};
+
+v02PatchEnemyDrops();
+
+
+// ---------- 3. 满血包物理与拾取 ----------
+
+const v02OriginalUpdate = update;
+
+update = function(dt) {
+    v02OriginalUpdate(dt);
+
+    if (!selected || !player) return;
+
+    v02HealFlash = Math.max(0, v02HealFlash - dt);
+
+    v02Medkits.forEach(m => {
+        m.vy += 450 * dt;
+        m.y += m.vy * dt;
+        m.life -= dt;
+        m.bob += dt * 5;
+
+        if (m.y > 414) {
+            m.y = 414;
+            m.vy = 0;
+        }
+
+        // 靠近医疗包，立即恢复满血
+        const distance = Math.hypot(
+            player.x - m.x,
+            (player.y - 25) - m.y
+        );
+
+        if (distance < 38 && m.life > 0) {
+            player.hp = player.maxHp;
+
+            v02HealFlash = 0.8;
+
+            particle(
+                player.x,
+                player.y - 25,
+                "#75ff9b"
+            );
+
+            m.life = 0;
+        }
+    });
+
+    v02Medkits = v02Medkits.filter(m => m.life > 0);
+};
+
+
+// ---------- 4. 绘制医疗包 ----------
+
+const v02OriginalDraw = draw;
+
+draw = function() {
+    v02OriginalDraw();
+
+    if (!player) return;
+
+    v02Medkits.forEach(m => {
+        const y = m.y + Math.sin(m.bob) * 3;
+
+        ctx.save();
+
+        // 白色医疗包
+        ctx.fillStyle = "#f5f2df";
+        ctx.fillRect(m.x - 11, y - 10, 22, 20);
+
+        // 红色十字
+        ctx.fillStyle = "#e34444";
+        ctx.fillRect(m.x - 3, y - 8, 6, 16);
+        ctx.fillRect(m.x - 8, y - 3, 16, 6);
+
+        // 高光
+        ctx.fillStyle = "#ffffff";
+        ctx.fillRect(m.x - 9, y - 8, 4, 3);
+
+        ctx.restore();
+    });
+
+    // 满血恢复视觉效果
+    if (v02HealFlash > 0) {
+        ctx.save();
+
+        ctx.globalAlpha = v02HealFlash;
+        ctx.strokeStyle = "#76ff9b";
+        ctx.lineWidth = 4;
+
+        ctx.beginPath();
+        ctx.arc(player.x, player.y - 27, 40, 0, Math.PI * 2);
+        ctx.stroke();
+
+        ctx.restore();
+    }
+};
+
+
+// ---------- 5. 敌人前期降低血量，后期成长 ----------
+
+const v02OriginalSpawn = spawnEnemy;
+
+spawnEnemy = function() {
+
+    // 根据玩家成长逐渐提高场上敌人数量
+    const power =
+        upgrades.damage +
+        upgrades.defense +
+        upgrades.health +
+        upgrades.speed * 0.5;
+
+    const maxEnemies = Math.min(
+        9,
+        2 + Math.floor(power / 1.5) +
+        Math.floor((stage - 1) / 2)
+    );
+
+    if (enemies.length >= maxEnemies) return;
+
+    // 前期敌人血量较低，后期逐渐提高
+    const hp = 19 * Math.pow(1.12, stage - 1);
+
+    const side = Math.random() < 0.5 ? -1 : 1;
+
+    function createEnemy() {
+        enemies.push({
+            x: side < 0 ? W + 30 : -30,
+            y: 430,
+
+            hp: hp,
+            maxHp: hp,
+
+            speed: 43 + stage * 1.5 + Math.random() * 15,
+
+            damage: 7 + stage * 0.55,
+
+            hit: 0,
+            burn: 0
+        });
+    }
+
+    createEnemy();
+
+    // 玩家成长以后，偶尔额外生成敌人
+    if (power >= 4 && enemies.length < maxEnemies &&
+        Math.random() < 0.30) {
+        createEnemy();
+    }
+};
+
+
+// ---------- 6. 攻击动画系统 ----------
+
+let v02AttackUntil = 0;
+let v02AttackType = "swing";
+let v02AttackDirection = 1;
+
+const v02OriginalAttack = attack;
+
+attack = function(skill = false) {
+
+    const oldAttack = attackTime;
+    const oldSkill = skillTime;
+
+    v02OriginalAttack(skill);
+
+    if (attackTime !== oldAttack || skillTime !== oldSkill) {
+
+        v02AttackUntil = performance.now() + 260;
+
+        v02AttackType = weapon === 1 ? "bow" : "swing";
+
+        v02AttackDirection = player.face;
+    }
+};
+
+
+// 在原人物绘制完成后添加挥砍动作
+const v02OriginalDrawPlayer = drawPlayer;
+
+drawPlayer = function() {
+
+    v02OriginalDrawPlayer();
+
+    if (!player) return;
+
+    const remaining = v02AttackUntil - performance.now();
+
+    if (remaining <= 0) return;
+
+    const progress = 1 - remaining / 260;
+
+    ctx.save();
+
+    ctx.translate(player.x, player.y);
+    ctx.scale(player.face, 1);
+
+    if (v02AttackType === "swing") {
+
+        // 武器挥砍弧线
+        ctx.strokeStyle = "#fff0b0";
+        ctx.lineWidth = 5;
+
+        ctx.globalAlpha = 1 - progress;
+
+        ctx.beginPath();
+
+        ctx.arc(
+            8,
+            -34,
+            43,
+            -1.4 + progress * 0.3,
+            0.2 + progress * 1.8
+        );
+
+        ctx.stroke();
+
+        // 刀光
+        ctx.strokeStyle = "#ffffff";
+        ctx.lineWidth = 2;
+
+        ctx.beginPath();
+        ctx.moveTo(10, -30);
+        ctx.lineTo(40, -55 + progress * 25);
+        ctx.stroke();
+
+    } else {
+
+        // 弓箭拉弦特效
+        ctx.strokeStyle = "#e7d9a7";
+        ctx.lineWidth = 3;
+
+        ctx.beginPath();
+        ctx.arc(22, -33, 19, -1.2, 1.2);
+        ctx.stroke();
+
+        ctx.strokeStyle = "#ffffff";
+        ctx.beginPath();
+
+        ctx.moveTo(16, -50);
+        ctx.lineTo(20 - 9 * (1 - progress), -33);
+        ctx.lineTo(16, -15);
+
+        ctx.stroke();
+    }
+
+    ctx.restore();
+};
+
+
+// ---------- 7. 石器时代背景细节增强 ----------
+
+drawBackground = function() {
+
+    const sky = ctx.createLinearGradient(0, 0, 0, H);
+
+    sky.addColorStop(0, "#203e50");
+    sky.addColorStop(0.55, "#82936d");
+    sky.addColorStop(1, "#344431");
+
+    ctx.fillStyle = sky;
+    ctx.fillRect(0, 0, W, H);
+
+    // 太阳
+    ctx.fillStyle = "#f5d68a";
+    ctx.fillRect(760, 65, 55, 55);
+
+    // 远处山脉
+    for (let i = 0; i < 9; i++) {
+
+        const x = i * 125;
+
+        ctx.fillStyle = i % 2 ? "#506d58" : "#40594c";
+
+        ctx.beginPath();
+        ctx.moveTo(x, 410);
+        ctx.lineTo(x + 65, 225 + (i % 3) * 30);
+        ctx.lineTo(x + 145, 410);
+        ctx.fill();
+    }
+
+    // 云朵
+    for (let i = 0; i < 5; i++) {
+
+        const x = (i * 215 + 70) % W;
+        const y = 100 + (i % 3) * 30;
+
+        ctx.fillStyle = "#b9c5b1";
+
+        ctx.fillRect(x, y, 55, 10);
+        ctx.fillRect(x + 12, y - 9, 25, 12);
+        ctx.fillRect(x + 35, y - 4, 25, 10);
+    }
+
+    // 地面
+    ctx.fillStyle = "#58452e";
+    ctx.fillRect(0, 431, W, 109);
+
+    ctx.fillStyle = "#8c9d59";
+    ctx.fillRect(0, 431, W, 8);
+
+    // 草地纹理
+    for (let i = 0; i < 65; i++) {
+
+        const x = i * 16;
+
+        ctx.fillStyle = i % 2 ? "#776044" : "#685039";
+        ctx.fillRect(x, 450 + (i % 4) * 15, 12, 4);
+
+        if (i % 3 === 0) {
+            ctx.fillStyle = "#77914e";
+            ctx.fillRect(x + 3, 420, 3, 12);
+            ctx.fillRect(x + 7, 416, 3, 10);
+        }
+    }
+
+    // 树木
+    for (let i = 0; i < 10; i++) {
+
+        const x = i * 115 + 35;
+
+        ctx.fillStyle = "#62442c";
+        ctx.fillRect(x - 5, 355, 10, 76);
+
+        ctx.fillStyle = "#345b3b";
+        ctx.fillRect(x - 25, 300, 50, 55);
+
+        ctx.fillStyle = "#52794a";
+        ctx.fillRect(x - 18, 280, 36, 35);
+
+        ctx.fillStyle = "#718b4f";
+        ctx.fillRect(x - 8, 266, 16, 20);
+    }
+
+    // 原始部落小屋
+    function hut(x) {
+
+        ctx.fillStyle = "#94704b";
+        ctx.fillRect(x, 386, 70, 45);
+
+        ctx.fillStyle = "#59402c";
+
+        ctx.beginPath();
+        ctx.moveTo(x - 10, 389);
+        ctx.lineTo(x + 35, 350);
+        ctx.lineTo(x + 80, 389);
+        ctx.fill();
+
+        ctx.fillStyle = "#35271f";
+        ctx.fillRect(x + 27, 400, 17, 31);
+
+        ctx.fillStyle = "#d6b16b";
+        ctx.fillRect(x + 8, 397, 11, 10);
+    }
+
+    hut(100);
+    hut(810);
+
+    // 岩石
+    for (let i = 0; i < 12; i++) {
+
+        const x = (i * 91 + 35) % W;
+
+        ctx.fillStyle = "#737b67";
+        ctx.fillRect(x, 418, 22, 13);
+
+        ctx.fillStyle = "#9ba087";
+        ctx.fillRect(x + 4, 414, 12, 6);
+    }
+
+    // 蕨类植物
+    for (let i = 0; i < 12; i++) {
+
+        const x = (i * 83 + 20) % W;
+
+        ctx.strokeStyle = "#568047";
+        ctx.lineWidth = 3;
+
+        ctx.beginPath();
+        ctx.moveTo(x, 430);
+        ctx.lineTo(x - 12, 410);
+        ctx.moveTo(x, 430);
+        ctx.lineTo(x + 12, 408);
+        ctx.moveTo(x, 430);
+        ctx.lineTo(x, 405);
+        ctx.stroke();
+    }
+
+    // 篝火
+    ctx.fillStyle = "#754a2d";
+    ctx.fillRect(475, 423, 30, 6);
+
+    ctx.fillStyle = "#e88b35";
+    ctx.fillRect(484, 407, 12, 16);
+
+    ctx.fillStyle = "#ffe18a";
+    ctx.fillRect(488, 402, 5, 10);
+};
+
+console.log("Civilization Evolution V0.2 loaded!");
